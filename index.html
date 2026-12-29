@@ -1,10 +1,10 @@
 <!doctype html>
-<!-- Boleta a Ticket 80mm - v1.1 - Licencia MIT. Copyright (c) 2026 contribuidores de Boleta a Ticket.
+<!-- Boleta a Ticket 80mm - v1.2 - Licencia MIT. Copyright (c) 2026 contribuidores de Boleta a Ticket.
 Se permite usar, copiar, modificar y distribuir este software sin costo, conservando este aviso.
 El software se entrega "tal cual", sin garantía de ningún tipo.
 Incluye PDF.js (Mozilla), licencia Apache 2.0: https://www.apache.org/licenses/LICENSE-2.0 -->
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Boleta a Ticket 80mm</title>
+<title>Comprobante a Ticket 80mm</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:Arial,Helvetica,sans-serif;background:#e9e9e9;color:#000}
@@ -23,8 +23,8 @@ hr{border:0;border-top:1px dashed #000;margin:2mm 0}
 .it{margin-bottom:1.5mm;break-inside:avoid}
 @media print{body{background:#fff;width:80mm}#panel{display:none}#ticket{margin:0}}
 </style><style id="pagina"></style></head><body>
-<div id="panel"><h1>Boleta SUNAT a Ticket 80 mm</h1>
-<label id="drop">Elige o arrastra aquí el PDF de la boleta<input type="file" id="file" accept="application/pdf,.pdf"></label>
+<div id="panel"><h1>Boleta o Factura SUNAT a Ticket 80 mm</h1>
+<label id="drop">Elige o arrastra aquí el PDF de la boleta o factura<input type="file" id="file" accept="application/pdf,.pdf"></label>
 <button id="print" disabled>Imprimir ticket</button>
 <p id="msg">El PDF se procesa en este equipo. No se envía a ningún servidor.</p></div>
 <div id="ticket"></div>
@@ -54,53 +54,72 @@ async function filas(pdf){
 
 function leer(rows){
   const d={emisor:[],datos:[],items:[],totales:[],son:'',nota:''};
-  const need=(v,n)=>{if(!v)throw new Error('No se encontró: '+n+'. Usa el PDF original descargado de SUNAT.');return v;};
-  const tit=need(rows.find(r=>/BOLETA DE VENTA/i.test(r.t)),'el título BOLETA DE VENTA');
+  const need=(v,n)=>{if(!v)throw new Error('No se encontró: '+n+'. Usa el PDF original de SUNAT (boleta o factura).');return v;};
+  const num=x=>parseFloat(String(x).replace(/,/g,''));
+  const tit=need(rows.find(r=>/BOLETA DE VENTA ELECTR|FACTURA ELECTR/.test(r.t)),'el título de boleta o factura');
+  d.factura=/FACTURA/.test(tit.t);
+  // "Forma de pago" va en la columna derecha: se separa para que no se mezcle
+  for(const r of rows){
+    const i=r.c.findIndex(t=>/^Forma de pago/i.test(t.s));
+    if(i>=0){d.pago=r.c.slice(i).map(t=>t.s).join(' ');r.c=r.c.slice(0,i);r.t=r.c.map(t=>t.s).join(' ');}
+  }
+  rows=rows.filter(r=>r.c.length);
   const all=rows.map(r=>r.t).join('\n');
   d.ruc=need(all.match(/RUC\s*:\s*(\d{11})/),'RUC')[1];
-  d.numero=need(all.match(/\b(E?B[A-Z0-9]{2,3}\s*-\s*\d+)\b/),'número de boleta')[1];
-  const head=need(rows.findIndex(r=>/Cantidad/.test(r.t)),'la tabla de productos');
+  d.numero=need(all.match(/\b([EFB][A-Z0-9]{3}\s*-\s*\d+)\b/),'el número del comprobante')[1];
+  const head=rows.findIndex(r=>/Cantidad/.test(r.t));
+  need(head>=0,'la tabla de productos');
   const ini=rows.findIndex(r=>/^Fecha de (Vencimiento|Emisi)/.test(r.t));
   need(ini>=0,'la fecha de emisión');
-  // Datos del emisor: columna izquierda antes de las fechas
-  rows.slice(0,ini).forEach(r=>{const s=r.c.filter(t=>t.x<tit.c[0].x-20&&!/BOLETA DE|^RUC|^E?B\w{2,3}-\d+$/.test(t.s)).map(t=>t.s).join(' ');if(s)d.emisor.push(s);});
+  rows.slice(0,ini).forEach(r=>{const s=r.c.filter(t=>t.x<tit.c[0].x-20&&!/BOLETA DE|FACTURA|^RUC|^[EFB]\w{3}-\d+$/.test(t.s)).map(t=>t.s).join(' ');if(s)d.emisor.push(s);});
   need(d.emisor.length,'el nombre del emisor');
-  // Datos del cliente: "Etiqueta : valor"
-  for(let i=ini;i<rows.length;i++){
-    const r=rows[i]; if(/Cantidad|^Unidad|Medida/.test(r.t))break;
-    const m=r.t.match(/^([^:]+?)\s*:\s*(.*)$/);
-    if(m){d.datos.push([m[1],m[2]]);} else if(d.datos.length&&r.c[0].x>100)d.datos.at(-1)[1]+=' '+r.t;
-  }
-  // Columnas tomadas de los encabezados
+  // Datos del cliente: cada valor se une a la etiqueta más cercana en altura
+  const zona=rows.slice(ini,head).filter(r=>!/^(Unidad|Medida)/.test(r.t)).flatMap(r=>r.c);
+  const etiq=zona.filter(t=>t.x<40).map(t=>({k:t.s.replace(/\s*:.*$/,''),y:t.y,v:[t.s.includes(':')?t.s.split(':').slice(1).join(':').trim():'']}));
+  zona.filter(t=>t.x>=40&&t.s!==':').sort((a,b)=>b.y-a.y||a.x-b.x).forEach(t=>{
+    const e=etiq.reduce((m,e)=>!m||Math.abs(e.y-t.y)<Math.abs(m.y-t.y)?e:m,null);
+    if(e)e.v.push(t.s.replace(/^:\s*/,''));});
+  d.datos=etiq.filter(e=>!/^Establecimiento/.test(e.k)).map(e=>[e.k,e.v.filter(Boolean).join(' ')]);
   const enc=rows.filter(r=>Math.abs(r.y-rows[head].y)<12&&r.page===rows[head].page).flatMap(r=>r.c);
   const col=re=>need(enc.find(t=>re.test(t.s)),'la columna '+re.source);
   const uni=col(/Unidad/),des=col(/Descripci/);
+  const columnas=d.factura?2:4; // factura: V.Unit, ICBPER. boleta: V.Unit, Descuento, Importe, ICBPER
   let last=null;
   for(let i=head+1;i<rows.length;i++){
-    const r=rows[i]; if(/Otros Cargos|Op\. Gravada|^SON\s*:|Importe Total/.test(r.t))break;
+    const r=rows[i]; if(/Sub Total|Valor de Venta|Anticipos|Otros Cargos|Op\. Gravada|SON\s*:|Importe Total/.test(r.t))break;
     if(/Cantidad|^Unidad|^Medida|Descripci/.test(r.t))continue;
     const q=r.c[0];
     if(/^[\d,]+\.\d+$/.test(q.s)&&q.x<uni.x){
-      const nums=r.c.filter(t=>t.x>uni.x+uni.w+10&&/^-?[\d,]+\.\d+$/.test(t.s));
-      const desc=r.c.filter(t=>t.x>=des.x-35&&!nums.includes(t)).map(t=>t.s).join(' ');
+      const nums=r.c.filter(t=>t.x>des.x+40&&/^-?[\d,]+\.\d+$/.test(t.s)).slice(-columnas);
+      need(nums.length===columnas,'los importes de un producto');
+      const usados=[q,...nums];
+      const desc=r.c.filter(t=>t.x>=des.x-35&&!usados.includes(t)).map(t=>t.s).join(' ');
       last={cant:q.s,unidad:r.c.filter(t=>t!==q&&t.x<des.x-35).map(t=>t.s).join(' '),desc,
-        vu:nums.at(-4)?.s,dsc:nums.at(-3)?.s,imp:nums.at(-2)?.s};
-      need(last.desc&&nums.length>=4,'los datos de un producto'); d.items.push(last);
+        vu:nums[0].s,dsc:d.factura?'0':nums[1].s,imp:d.factura?nums[0].s:nums[2].s};
+      need(last.desc,'la descripción de un producto'); d.items.push(last);
     } else if(last) last.desc+=' '+r.t;
   }
   need(d.items.length,'los productos');
-  // Totales: bloque inferior
-  const s=rows.findIndex(r=>/SON\s*:/.test(r.t));
-  need(s>=0,'el monto en letras');
-  d.son=rows[s].t.slice(rows[s].t.indexOf('SON'));
-  rows.slice(s+1).forEach(r=>{const m=r.t.match(/((?:Op\. \w+|ISC|IGV|ICBPER|Otros Cargos|Otros Tributos|Monto de Redondeo|Importe Total))\s*:\s*(S\/|US\$|\$)\s*(-?[\d,]+\.\d+)/);if(m)d.totales.push([m[1],m[2]+' '+m[3],parseFloat(m[3].replace(/,/g,''))]);});
-  const tot=need(d.totales.find(t=>t[0]==='Importe Total'),'el importe total');
-  // Control: la suma de los productos debe cuadrar con el total
-  const extra=d.totales.filter(t=>/Otros|ICBPER|Redondeo/.test(t[0])).reduce((a,t)=>a+t[2],0);
-  const suma=d.items.reduce((a,i)=>a+parseFloat(i.imp.replace(/,/g,'')),0);
-  if(Math.abs(suma+extra-tot[2])>0.11&&Math.abs(suma-tot[2])>0.11)
-  if(Math.abs(suma+extra-tot[2])>0.11&&Math.abs(suma-tot[2])>0.11)
-    throw new Error('Los productos no cuadran con el total. No se imprimirá: revisa la boleta.');
+  const son=need(rows.flatMap(r=>r.c).find(t=>/^SON\s*:/.test(t.s)),'el monto en letras');
+  d.son=son.s;
+  const desde=d.factura?head+1:rows.findIndex(r=>r.c.includes(son))+1;
+  const re=/(Sub Total Ventas|Anticipos|Descuentos|Valor Venta|Op\. \w+|ISC|IGV|ICBPER|Otros Cargos|Otros Tributos|Monto de [Rr]edondeo|Importe Total)\s*:\s*(S\/|US\$|\$)\s*(-?[\d,]+\.\d+)/;
+  rows.slice(desde).forEach(r=>{const m=r.t.match(re);if(m)d.totales.push([m[1],m[2]+' '+m[3],num(m[3])]);});
+  const val=n=>d.totales.find(t=>t[0].toLowerCase()===n.toLowerCase())?.[2];
+  const tot=val('Importe Total'); need(tot!==undefined,'el importe total');
+  const extra=d.totales.filter(t=>/Otros|ICBPER|redondeo/i.test(t[0])).reduce((a,t)=>a+t[2],0);
+  const mal=()=>{throw new Error('Los productos no cuadran con los totales. No se imprimirá: revisa el comprobante.');};
+  if(d.factura){
+    const suma=d.items.reduce((a,i)=>a+num(i.cant)*num(i.vu),0);
+    const tol=0.05+0.005*d.items.reduce((a,i)=>a+num(i.cant),0);
+    const sub=val('Sub Total Ventas'),vv=val('Valor Venta'),igv=val('IGV');
+    need(sub!==undefined&&vv!==undefined&&igv!==undefined,'los totales de la factura');
+    if(Math.abs(suma-sub)>tol&&Math.abs(suma-vv)>tol)mal();
+    if(Math.abs(vv+igv+(val('ISC')||0)+extra-tot)>0.11)mal();
+  }else{
+    const suma=d.items.reduce((a,i)=>a+num(i.imp),0);
+    if(Math.abs(suma+extra-tot)>0.11&&Math.abs(suma-tot)>0.11)mal();
+  }
   const p=rows.findIndex(r=>/representaci[oó]n impresa/i.test(r.t));
   if(p>=0)d.nota=rows.slice(p).map(r=>r.t).join(' ');
   return d;
@@ -113,16 +132,16 @@ function pintar(d){
   const hr=()=>T.append(document.createElement('hr'));
   d.emisor.forEach((l,i)=>add(l,i?'c':'c b big'));
   add('RUC: '+d.ruc,'c b');hr();
-  add('BOLETA DE VENTA ELECTRÓNICA','c b');add(d.numero,'c b big');hr();
-  d.datos.filter(x=>x[1]).forEach(([k,v])=>add(k+': '+v));hr();
-  par('CANT. / DESCRIPCIÓN','IMPORTE','b');
+  add(d.factura?'FACTURA ELECTRÓNICA':'BOLETA DE VENTA ELECTRÓNICA','c b');add(d.numero,'c b big');hr();
+  d.datos.filter(x=>x[1]).forEach(([k,v])=>add(k+': '+v));if(d.pago)add(d.pago);hr();
+  par('CANT. / DESCRIPCIÓN',d.factura?'V. UNIT.':'IMPORTE','b');
   d.items.forEach(i=>{const box=add('','it');const a=document.createElement('div');a.textContent=i.desc;box.append(a);
     const f=document.createElement('div');f.className='f';
-    for(const v of[i.cant+' '+i.unidad+' (V.U. '+i.vu+')',i.imp]){const s=document.createElement('span');s.textContent=v;f.append(s);}box.append(f);
+    for(const v of[i.cant+' '+i.unidad+(d.factura?'':' (V.U. '+i.vu+')'),i.imp]){const s=document.createElement('span');s.textContent=v;f.append(s);}box.append(f);
     if(parseFloat(i.dsc)){const g=document.createElement('div');g.textContent='Descuento: '+i.dsc;box.append(g);}});
   hr();
-  d.totales.filter(t=>t[2]!==0||/Gravada|IGV|Importe/.test(t[0])).forEach(t=>par(t[0],t[1],t[0]==='Importe Total'?'b big':''));
-  add('V.U. = valor unitario sin impuestos','small');hr();
+  d.totales.filter(t=>t[2]!==0||/Gravada|Sub Total|Valor Venta|IGV|Importe/.test(t[0])).forEach(t=>par(t[0],t[1],t[0]==='Importe Total'?'b big':''));
+  add(d.factura?'V. UNIT. = valor unitario sin impuestos':'V.U. = valor unitario sin impuestos','small');hr();
   add(d.son,'b');hr();
   if(d.nota)add(d.nota,'c small');
 }
